@@ -1,0 +1,13 @@
+{
+  "name": "ShrinkEventBus.Benchmark",
+  "rootNamespace": "ShrinkEventBus.Benchmark",
+  "references": [
+    "ShrinkEventBus.Runtime",
+    "UniTask"
+  ],
+  "includePlatforms": [],
+  "excludePlatforms": [],
+  "allowUnsafeCode": false,
+  "overrideReferences": false,
+  "autoReferenced": true
+}
