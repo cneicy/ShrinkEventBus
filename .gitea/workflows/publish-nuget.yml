@@ -18,6 +18,13 @@ jobs:
       - name: Checkout tagged source
         uses: actions/checkout@v4
 
+      - name: Install .NET prerequisites
+        shell: bash
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends ca-certificates curl
+          rm -rf /var/lib/apt/lists/*
+
       - name: Set up .NET
         uses: actions/setup-dotnet@v4
         with:
