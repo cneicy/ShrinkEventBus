@@ -2,7 +2,8 @@
     "name": "Unity.ShrinkEventBus.CodeGen",
     "rootNamespace": "ShrinkEventBus.CodeGen",
     "references": [
-        "ShrinkEventBus.Runtime"
+        "ShrinkEventBus.Runtime",
+        "Unity.ShrinkShared.CodeGen"
     ],
     "includePlatforms": [
         "Editor"
