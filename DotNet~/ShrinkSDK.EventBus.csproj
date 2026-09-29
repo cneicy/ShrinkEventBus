@@ -5,7 +5,7 @@
     <AssemblyName>ShrinkEventBus.Runtime</AssemblyName>
     <RootNamespace>ShrinkEventBus</RootNamespace>
     <PackageId>ShrinkSDK.EventBus</PackageId>
-    <Version>2.1.0</Version>
+    <Version>2.2.2</Version>
     <Description>ShrinkSDK typed event bus runtime.</Description>
     <ShrinkCodeGenEnabled>false</ShrinkCodeGenEnabled>
   </PropertyGroup>
@@ -13,7 +13,7 @@
     <Compile Include="..\Runtime\**\*.cs"
              Exclude="..\Runtime\ShrinkMonoEventScope.cs" />
     <PackageReference Include="UniTask" Version="2.5.10" />
-    <PackageReference Include="ShrinkSDK.CodeGen" Version="0.1.0" PrivateAssets="compile;runtime;contentfiles;native" />
+    <PackageReference Include="ShrinkSDK.CodeGen" Version="0.2.0" PrivateAssets="compile;runtime;contentfiles;native" />
     <PackageReference Include="ShrinkSDK.Runtime.Abstractions" Version="0.1.0" />
   </ItemGroup>
 </Project>
