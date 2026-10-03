@@ -102,6 +102,9 @@ namespace ShrinkEventBus.CodeGen
 
         public void Dispose()
         {
+            foreach (var assembly in _cache.Values)
+                assembly.Dispose();
+            _cache.Clear();
         }
     }
 }

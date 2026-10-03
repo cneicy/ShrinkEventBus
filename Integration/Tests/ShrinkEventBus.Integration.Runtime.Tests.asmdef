@@ -1,0 +1,26 @@
+{
+  "name": "ShrinkEventBus.Integration.Runtime.Tests",
+  "references": [
+    "ShrinkEventBus.Runtime",
+    "ShrinkEventBus.Integration.Runtime",
+    "ShrinkRuntime.Abstractions"
+  ],
+  "includePlatforms": [
+    "Editor"
+  ],
+  "optionalUnityReferences": [
+    "TestAssemblies"
+  ],
+  "autoReferenced": false,
+  "defineConstraints": [
+    "UNITY_INCLUDE_TESTS",
+    "SHRINK_EVENTBUS_HAS_SHARED_RUNTIME"
+  ],
+  "versionDefines": [
+    {
+      "name": "com.cneicy.shrink-runtime-abstractions",
+      "expression": "0.1.0",
+      "define": "SHRINK_EVENTBUS_HAS_SHARED_RUNTIME"
+    }
+  ]
+}
