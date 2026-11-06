@@ -52,6 +52,9 @@ ExportedObj/
 .consulo/
 *.csproj
 !Tools~/DotNet/**/*.csproj
+!Samples~/DotNetConsole/*.csproj
+/Samples~/DotNetConsole/[Bb]in/
+/Samples~/DotNetConsole/[Oo]bj/
 *.unityproj
 *.sln
 *.suo
