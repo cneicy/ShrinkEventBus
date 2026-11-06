@@ -2,7 +2,8 @@
   "name": "ShrinkEventBus.Runtime",
   "rootNamespace": "ShrinkEventBus",
   "references": [
-    "UniTask"
+    "UniTask",
+    "ShrinkRuntime.Abstractions"
   ],
   "includePlatforms": [],
   "excludePlatforms": [],
