@@ -2,6 +2,7 @@
 
 using System;
 using System.Collections.Generic;
+using System.Reflection;
 using System.Runtime.CompilerServices;
 using System.Threading;
 using Cysharp.Threading.Tasks;
@@ -14,56 +15,18 @@ namespace ShrinkEventBus
     internal interface IShrinkEventChannel
     {
         int Count { get; }
-        void CaptureBindings(List<(Type EventType, System.Reflection.MethodInfo Handler)> bindings);
+        void CaptureBindings(List<(Type EventType, MethodInfo Handler)> bindings);
         bool RemoveSubscription(long subscriptionId);
         void Clear();
-        void DetachSlot(int slot);
     }
 
-    internal static class ShrinkEventChannelSlots<TEvent> where TEvent : IShrinkEvent
+    internal static class ShrinkEventTypeIndex
     {
-        private static readonly object Gate = new();
-        private static ShrinkEventChannel<TEvent>?[] _slots =
-            Array.Empty<ShrinkEventChannel<TEvent>?>();
+        private static int _last = -1;
 
-        [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        public static ShrinkEventChannel<TEvent>? Get(int slot)
+        internal static class For<T> where T : IShrinkEvent
         {
-            var snapshot = _slots;
-            return (uint)slot < (uint)snapshot.Length ? snapshot[slot] : null;
-        }
-
-        public static void Set(int slot, ShrinkEventChannel<TEvent> channel)
-        {
-            lock (Gate)
-            {
-                var current = _slots;
-                var length = current.Length;
-                if (length <= slot)
-                {
-                    length = Math.Max(4, length);
-                    while (length <= slot)
-                        length *= 2;
-                }
-
-                var next = new ShrinkEventChannel<TEvent>?[length];
-                Array.Copy(current, next, current.Length);
-                next[slot] = channel;
-                Volatile.Write(ref _slots, next);
-            }
-        }
-
-        public static void Clear(int slot, ShrinkEventChannel<TEvent> channel)
-        {
-            lock (Gate)
-            {
-                var current = _slots;
-                if ((uint)slot >= (uint)current.Length || !ReferenceEquals(current[slot], channel))
-                    return;
-                var next = (ShrinkEventChannel<TEvent>?[])current.Clone();
-                next[slot] = null;
-                Volatile.Write(ref _slots, next);
-            }
+            internal static readonly int Index = Interlocked.Increment(ref _last);
         }
     }
 
@@ -73,28 +36,41 @@ namespace ShrinkEventBus
         private static readonly bool SupportsCancellation =
             typeof(IShrinkCancelableEvent).IsAssignableFrom(typeof(TEvent));
 
-        private sealed class HandlerEntry
-        {
-            public long SubscriptionId;
-            public long RegistrationOrder;
-            public Action<TEvent>? SyncHandler;
-            public ShrinkAsyncEventHandler<TEvent>? AsyncHandler;
-            public ShrinkSubscribeDescriptor Descriptor;
-        }
+        private readonly List<HandlerEntry> _entries = new();
 
         private readonly object _gate = new();
-        private readonly List<HandlerEntry> _entries = new();
         private HandlerEntry[] _snapshot = Array.Empty<HandlerEntry>();
         private Action<TEvent>? _syncDispatcher;
 
         public int Count => _snapshot.Length;
-        public void CaptureBindings(List<(Type EventType, System.Reflection.MethodInfo Handler)> bindings)
+
+        public void CaptureBindings(List<(Type EventType, MethodInfo Handler)> bindings)
         {
             var snapshot = _snapshot;
             foreach (var entry in snapshot)
             {
                 var method = entry.SyncHandler?.Method ?? entry.AsyncHandler?.Method;
                 if (method != null) bindings.Add((typeof(TEvent), method));
+            }
+        }
+
+        public bool RemoveSubscription(long subscriptionId)
+        {
+            lock (_gate)
+            {
+                var removed = _entries.RemoveAll(entry => entry.SubscriptionId == subscriptionId) > 0;
+                RebuildSnapshot();
+                return removed;
+            }
+        }
+
+        public void Clear()
+        {
+            lock (_gate)
+            {
+                _entries.Clear();
+                _snapshot = Array.Empty<HandlerEntry>();
+                _syncDispatcher = null;
             }
         }
 
@@ -215,28 +191,6 @@ namespace ShrinkEventBus
             return ShrinkPostResult.Completed(handled, IsCanceled(eventData));
         }
 
-        public bool RemoveSubscription(long subscriptionId)
-        {
-            lock (_gate)
-            {
-                var removed = _entries.RemoveAll(entry => entry.SubscriptionId == subscriptionId) > 0;
-                RebuildSnapshot();
-                return removed;
-            }
-        }
-
-        public void Clear()
-        {
-            lock (_gate)
-            {
-                _entries.Clear();
-                _snapshot = Array.Empty<HandlerEntry>();
-                _syncDispatcher = null;
-            }
-        }
-
-        public void DetachSlot(int slot) => ShrinkEventChannelSlots<TEvent>.Clear(slot, this);
-
         private void RebuildSnapshot()
         {
             _entries.Sort(static (left, right) =>
@@ -256,7 +210,6 @@ namespace ShrinkEventBus
 
             Action<TEvent>? dispatcher = null;
             if (!SupportsCancellation)
-            {
                 for (var i = 0; i < _snapshot.Length; i++)
                 {
                     var handler = _snapshot[i].SyncHandler;
@@ -265,9 +218,10 @@ namespace ShrinkEventBus
                         dispatcher = null;
                         break;
                     }
+
                     dispatcher += handler;
                 }
-            }
+
             Volatile.Write(ref _syncDispatcher, dispatcher);
         }
 
@@ -276,7 +230,16 @@ namespace ShrinkEventBus
         {
             if (!SupportsCancellation)
                 return false;
-            return ((IShrinkCancelableEvent)(object)eventData!).IsCanceled;
+            return ((IShrinkCancelableEvent)eventData!).IsCanceled;
+        }
+
+        private sealed class HandlerEntry
+        {
+            public ShrinkAsyncEventHandler<TEvent>? AsyncHandler;
+            public ShrinkSubscribeDescriptor Descriptor;
+            public long RegistrationOrder;
+            public long SubscriptionId;
+            public Action<TEvent>? SyncHandler;
         }
     }
 }

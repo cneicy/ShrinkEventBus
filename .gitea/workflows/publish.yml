@@ -64,4 +64,6 @@ jobs:
           printf '%s\n' \
             'registry=https://git.crash.work/api/packages/ShrinkSDK/npm/' \
             '//git.crash.work/api/packages/ShrinkSDK/npm/:_authToken=${NODE_AUTH_TOKEN}' > "$npmrc"
-          npm publish --registry=https://git.crash.work/api/packages/ShrinkSDK/npm/
+          dist_tag=latest
+          case "$(cat .shrink-sdk-release-tag)" in *-*) dist_tag=preview ;; esac
+          npm publish --tag "$dist_tag" --registry=https://git.crash.work/api/packages/ShrinkSDK/npm/

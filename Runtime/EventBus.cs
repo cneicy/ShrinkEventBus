@@ -3,9 +3,13 @@
 using System;
 using System.Collections.Concurrent;
 using System.Collections.Generic;
+using System.Reflection;
 using System.Runtime.CompilerServices;
 using System.Threading;
 using Cysharp.Threading.Tasks;
+#if UNITY_5_3_OR_NEWER
+using UnityEngine;
+#endif
 
 namespace ShrinkEventBus
 {
@@ -39,44 +43,19 @@ namespace ShrinkEventBus
 
     public static class EventBus
     {
-        private sealed class GlobalBusResolver : IShrinkBusResolver
-        {
-            public IShrinkEventBus GetBus(ShrinkBusKey key)
-            {
-                if (TryGetBus(key, out var bus))
-                    return bus;
-                throw new KeyNotFoundException($"Bus '{key}' is not registered.");
-            }
-
-            public bool TryGetBus(ShrinkBusKey key, out IShrinkEventBus bus) =>
-                EventBus.TryGetBus(key, out bus);
-        }
-
         private static readonly ConcurrentDictionary<ShrinkBusKey, IShrinkEventBus> Buses = new();
         internal static readonly IShrinkBusResolver Resolver = new GlobalBusResolver();
-        private static readonly IShrinkEventBus DefaultBus = CreateDefaultBus();
-        private static Action<IShrinkEvent, Type, ShrinkBusKey>? _posted;
         private static Action<ShrinkEventTrace>? _detailedPosted;
         private static readonly object DetailedObserverGate = new();
         private static Action<ShrinkEventTrace>[]? _detailedObserverSnapshot;
 
-        internal static event Action<IShrinkEvent, Type, ShrinkBusKey> Posted
-        {
-            add
-            {
-                _posted += value;
-            }
-            remove
-            {
-                _posted -= value;
-            }
-        }
-
-        internal static bool HasPostedObservers
+        internal static bool HasDetailedPostedObservers
         {
             [MethodImpl(MethodImplOptions.AggressiveInlining)]
-            get => Volatile.Read(ref _posted) != null;
+            get => Volatile.Read(ref _detailedObserverSnapshot) != null;
         }
+
+        public static IShrinkEventBus Default { get; } = CreateDefaultBus();
 
         internal static event Action<ShrinkEventTrace> DetailedPosted
         {
@@ -108,16 +87,9 @@ namespace ShrinkEventBus
                 for (var i = 0; i < snapshot.Length; i++)
                     snapshot[i] = (Action<ShrinkEventTrace>)invocationList[i];
             }
+
             Volatile.Write(ref _detailedObserverSnapshot, snapshot);
         }
-
-        internal static bool HasDetailedPostedObservers
-        {
-            [MethodImpl(MethodImplOptions.AggressiveInlining)]
-            get => Volatile.Read(ref _detailedObserverSnapshot) != null;
-        }
-
-        public static IShrinkEventBus Default => DefaultBus;
 
         public static IShrinkEventBus CreateBus(ShrinkBusKey key, ShrinkBusOptions options)
         {
@@ -130,6 +102,7 @@ namespace ShrinkEventBus
                 bus.Dispose();
                 throw new InvalidOperationException($"Bus '{key}' is already registered.");
             }
+
             ShrinkStaticBindingRegistry.AttachForBus(key, Resolver);
             return bus;
         }
@@ -143,8 +116,10 @@ namespace ShrinkEventBus
             return bus;
         }
 
-        public static bool TryGetBus(ShrinkBusKey key, out IShrinkEventBus bus) =>
-            Buses.TryGetValue(key, out bus!);
+        public static bool TryGetBus(ShrinkBusKey key, out IShrinkEventBus bus)
+        {
+            return Buses.TryGetValue(key, out bus!);
+        }
 
         public static bool RemoveBus(ShrinkBusKey key)
         {
@@ -156,11 +131,17 @@ namespace ShrinkEventBus
         }
 
         public static ShrinkPostResult Post<TEvent>(in TEvent eventData)
-            where TEvent : IShrinkEvent => DefaultBus.Post(in eventData);
+            where TEvent : IShrinkEvent
+        {
+            return Default.Post(in eventData);
+        }
 
         public static UniTask<ShrinkPostResult> PostAsync<TEvent>(TEvent eventData,
             CancellationToken cancellationToken = default)
-            where TEvent : IShrinkEvent => DefaultBus.PostAsync(eventData, cancellationToken);
+            where TEvent : IShrinkEvent
+        {
+            return Default.PostAsync(eventData, cancellationToken);
+        }
 
         public static ShrinkPostResult PostDeferred<TEvent>(IShrinkEventBus bus, TEvent eventData)
             where TEvent : IShrinkEvent
@@ -177,10 +158,13 @@ namespace ShrinkEventBus
             if (observer == null)
                 throw new ArgumentNullException(nameof(observer));
 
-            void Handler(ShrinkEventTrace trace) => observer(new ShrinkEventDiagnostic(
-                trace.TimestampUtc, trace.EventType, trace.BusKey, trace.Scheduler,
-                trace.DispatchMode, trace.ThreadId, trace.ElapsedTimestampTicks,
-                trace.Result, trace.IsAsync));
+            void Handler(ShrinkEventTrace trace)
+            {
+                observer(new ShrinkEventDiagnostic(
+                    trace.TimestampUtc, trace.EventType, trace.BusKey, trace.Scheduler,
+                    trace.DispatchMode, trace.ThreadId, trace.ElapsedTimestampTicks,
+                    trace.Result, trace.IsAsync));
+            }
 
             DetailedPosted += Handler;
             return new DiagnosticSubscription(Handler);
@@ -196,13 +180,16 @@ namespace ShrinkEventBus
             return generated.AttachGenerated(Resolver, defaultBus ?? ShrinkBusKey.Game);
         }
 
-        public static IReadOnlyList<(Type EventType, System.Reflection.MethodInfo Handler)> CaptureBindings(IShrinkEventBus bus)
+        public static IReadOnlyList<(Type EventType, MethodInfo Handler)> CaptureBindings(IShrinkEventBus bus)
         {
             if (bus is ShrinkEventBusInstance instance) return instance.CaptureBindings();
             throw new NotSupportedException("This event bus does not expose binding diagnostics.");
         }
 
-        public static IReadOnlyList<IShrinkEventBus> CaptureNamedBuses() => new List<IShrinkEventBus>(Buses.Values);
+        public static IReadOnlyList<IShrinkEventBus> CaptureNamedBuses()
+        {
+            return new List<IShrinkEventBus>(Buses.Values);
+        }
 
         internal static IReadOnlyList<(ShrinkBusKey Key, ShrinkBusOptions Options, int Subscribers)> Snapshot()
         {
@@ -214,6 +201,7 @@ namespace ShrinkEventBus
                     : 0;
                 snapshot.Add((pair.Key, pair.Value.Options, subscribers));
             }
+
             return snapshot;
         }
 
@@ -225,17 +213,12 @@ namespace ShrinkEventBus
             return bus;
         }
 
-        private static IShrinkEventBus BuildBus(ShrinkBusKey key, ShrinkBusOptions options) =>
-            new ShrinkEventBusBuilder()
+        private static IShrinkEventBus BuildBus(ShrinkBusKey key, ShrinkBusOptions options)
+        {
+            return new ShrinkEventBusBuilder()
                 .WithKey(key)
                 .WithOptions(options)
-                .WithPostObserver(NotifyPostedObject)
                 .Build();
-
-        [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        private static void NotifyPostedObject(IShrinkEvent eventData, Type eventType, ShrinkBusKey key)
-        {
-            _posted?.Invoke(eventData, eventType, key);
         }
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -245,7 +228,6 @@ namespace ShrinkEventBus
             if (observers == null)
                 return;
             for (var i = 0; i < observers.Length; i++)
-            {
                 try
                 {
                     observers[i](trace);
@@ -253,11 +235,25 @@ namespace ShrinkEventBus
                 catch (Exception exception)
                 {
 #if UNITY_5_3_OR_NEWER
-                    UnityEngine.Debug.LogException(exception);
+                    Debug.LogException(exception);
 #else
                     System.Diagnostics.Trace.TraceError(exception.ToString());
 #endif
                 }
+        }
+
+        private sealed class GlobalBusResolver : IShrinkBusResolver
+        {
+            public IShrinkEventBus GetBus(ShrinkBusKey key)
+            {
+                if (TryGetBus(key, out var bus))
+                    return bus;
+                throw new KeyNotFoundException($"Bus '{key}' is not registered.");
+            }
+
+            public bool TryGetBus(ShrinkBusKey key, out IShrinkEventBus bus)
+            {
+                return EventBus.TryGetBus(key, out bus);
             }
         }
 

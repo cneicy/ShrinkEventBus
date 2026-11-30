@@ -7,8 +7,13 @@ using System.Diagnostics;
 using System.Threading;
 using System.Threading.Tasks;
 using Cysharp.Threading.Tasks;
+using ShrinkSDK.Runtime;
+#if UNITY_5_3_OR_NEWER
+using Debug = UnityEngine.Debug;
+#endif
 #if UNITY_5_3_OR_NEWER
 using MainThreadDispatcherContract = ShrinkEventBus.IShrinkEventBusMainThreadDispatcher;
+
 #else
 using MainThreadDispatcherContract = ShrinkSDK.Runtime.IShrinkMainThreadDispatcher;
 #endif
@@ -58,8 +63,8 @@ namespace ShrinkEventBus
 
     internal sealed class ShrinkSchedulerWorkItem
     {
-        private readonly UniTaskCompletionSource? _completion;
         private readonly Delegate _action;
+        private readonly UniTaskCompletionSource? _completion;
 
         public ShrinkSchedulerWorkItem(Action action)
         {
@@ -73,6 +78,8 @@ namespace ShrinkEventBus
                 _completion = new UniTaskCompletionSource();
         }
 
+        public UniTask Completion => _completion?.Task ?? UniTask.CompletedTask;
+
         public UniTask Invoke()
         {
             if (_action is Action synchronousAction)
@@ -80,23 +87,37 @@ namespace ShrinkEventBus
                 synchronousAction();
                 return UniTask.CompletedTask;
             }
+
             return ((Func<UniTask>)_action)();
         }
-        public UniTask Completion => _completion?.Task ?? UniTask.CompletedTask;
 
-        public void Complete() => _completion?.TrySetResult();
-        public void Fail(Exception exception) => _completion?.TrySetException(exception);
-        public void Cancel(CancellationToken cancellationToken) => _completion?.TrySetCanceled(cancellationToken);
-        public void Drop(string schedulerName) =>
+        public void Complete()
+        {
+            _completion?.TrySetResult();
+        }
+
+        public void Fail(Exception exception)
+        {
+            _completion?.TrySetException(exception);
+        }
+
+        public void Cancel(CancellationToken cancellationToken)
+        {
+            _completion?.TrySetCanceled(cancellationToken);
+        }
+
+        public void Drop(string schedulerName)
+        {
             _completion?.TrySetException(new ShrinkQueueFullException(schedulerName));
+        }
     }
 
     internal sealed class ShrinkSchedulerQueue : IDisposable
     {
+        private readonly string _name;
+        private readonly ShrinkQueueOverflowPolicy _overflowPolicy;
         private readonly ConcurrentQueue<ShrinkSchedulerWorkItem> _queue = new();
         private readonly SemaphoreSlim _slots;
-        private readonly ShrinkQueueOverflowPolicy _overflowPolicy;
-        private readonly string _name;
         private int _disposed;
 
         public ShrinkSchedulerQueue(string name, ShrinkBusOptions options)
@@ -108,6 +129,14 @@ namespace ShrinkEventBus
 
         public bool IsEmpty => _queue.IsEmpty;
         public int Count => _queue.Count;
+
+        public void Dispose()
+        {
+            if (Interlocked.Exchange(ref _disposed, 1) != 0)
+                return;
+            DropPending();
+            _slots.Dispose();
+        }
 
         public bool TryEnqueue(ShrinkSchedulerWorkItem item)
         {
@@ -137,12 +166,13 @@ namespace ShrinkEventBus
 
             if (_overflowPolicy == ShrinkQueueOverflowPolicy.Wait)
             {
-                await _slots.WaitAsync(cancellationToken).AsUniTask(useCurrentSynchronizationContext: false);
+                await _slots.WaitAsync(cancellationToken).AsUniTask(false);
                 if (Volatile.Read(ref _disposed) != 0)
                 {
                     _slots.Release();
                     throw new ObjectDisposedException(_name);
                 }
+
                 _queue.Enqueue(item);
                 return;
             }
@@ -166,14 +196,6 @@ namespace ShrinkEventBus
                 _slots.Release();
                 item.Drop(_name);
             }
-        }
-
-        public void Dispose()
-        {
-            if (Interlocked.Exchange(ref _disposed, 1) != 0)
-                return;
-            DropPending();
-            _slots.Dispose();
         }
     }
 
@@ -227,8 +249,10 @@ namespace ShrinkEventBus
             return true;
         }
 
-        public ShrinkDeferredPostStatus TryPostDeferred(Action action) =>
-            ShrinkDeferredPostStatus.Unsupported;
+        public ShrinkDeferredPostStatus TryPostDeferred(Action action)
+        {
+            return ShrinkDeferredPostStatus.Unsupported;
+        }
 
         public UniTask PostAsync(Func<UniTask> action, CancellationToken cancellationToken)
         {
@@ -236,26 +260,32 @@ namespace ShrinkEventBus
             return action();
         }
 
-        public UniTask ShutdownAsync(bool drain, TimeSpan timeout) => UniTask.CompletedTask;
-        public void Dispose() { }
+        public UniTask ShutdownAsync(bool drain, TimeSpan timeout)
+        {
+            return UniTask.CompletedTask;
+        }
+
+        public void Dispose()
+        {
+        }
     }
 
     internal sealed class ShrinkMainThreadScheduler : IShrinkBusScheduler
     {
-        private readonly ShrinkSchedulerQueue _queue;
+        private readonly IShrinkDeferredMainThreadDispatcher? _deferredDispatcher;
         private readonly MainThreadDispatcherContract _dispatcher;
-        private readonly ShrinkSDK.Runtime.IShrinkDeferredMainThreadDispatcher? _deferredDispatcher;
         private readonly object _gate = new();
         private readonly Action _pump;
-        private int _pumpScheduled;
-        private int _disposed;
+        private readonly ShrinkSchedulerQueue _queue;
         private bool _discardPending;
+        private int _disposed;
+        private int _pumpScheduled;
 
         public ShrinkMainThreadScheduler(string name, ShrinkBusOptions options)
         {
             _queue = new ShrinkSchedulerQueue(name, options);
             _dispatcher = ShrinkEventBusRuntime.MainThreadDispatcher;
-            _deferredDispatcher = _dispatcher as ShrinkSDK.Runtime.IShrinkDeferredMainThreadDispatcher;
+            _deferredDispatcher = _dispatcher as IShrinkDeferredMainThreadDispatcher;
             _pump = () => PumpAsync().Forget();
         }
 
@@ -270,6 +300,7 @@ namespace ShrinkEventBus
                 action();
                 return true;
             }
+
             return Enqueue(action) == ShrinkDeferredPostStatus.Accepted;
         }
 
@@ -278,17 +309,6 @@ namespace ShrinkEventBus
             if (action == null) throw new ArgumentNullException(nameof(action));
             if (_deferredDispatcher == null) return ShrinkDeferredPostStatus.Unsupported;
             return Enqueue(action);
-        }
-
-        private ShrinkDeferredPostStatus Enqueue(Action action)
-        {
-            lock (_gate)
-            {
-                if (_disposed != 0) return ShrinkDeferredPostStatus.Stopped;
-                var item = new ShrinkSchedulerWorkItem(action);
-                if (!_queue.TryEnqueue(item)) return ShrinkDeferredPostStatus.QueueFull;
-                return SchedulePump() ? ShrinkDeferredPostStatus.Accepted : ShrinkDeferredPostStatus.SchedulerRejected;
-            }
         }
 
         public async UniTask PostAsync(Func<UniTask> action, CancellationToken cancellationToken)
@@ -301,13 +321,15 @@ namespace ShrinkEventBus
                 await action();
                 return;
             }
-            var item = new ShrinkSchedulerWorkItem(action, awaitable: true);
+
+            var item = new ShrinkSchedulerWorkItem(action, true);
             await _queue.EnqueueAsync(item, cancellationToken);
             lock (_gate)
             {
                 if (_disposed != 0) _queue.DropPending();
                 else SchedulePump();
             }
+
             await item.Completion.AttachExternalCancellation(cancellationToken);
         }
 
@@ -316,8 +338,13 @@ namespace ShrinkEventBus
             lock (_gate)
             {
                 _disposed = 1;
-                if (!drain) { _discardPending = true; _queue.DropPending(); }
+                if (!drain)
+                {
+                    _discardPending = true;
+                    _queue.DropPending();
+                }
             }
+
             if (drain)
                 await ShrinkSchedulerShutdown.WaitUntilDrainedAsync(
                     _queue, () => Volatile.Read(ref _pumpScheduled) != 0, timeout);
@@ -332,6 +359,17 @@ namespace ShrinkEventBus
                 _disposed = 1;
                 _discardPending = true;
                 _queue.Dispose();
+            }
+        }
+
+        private ShrinkDeferredPostStatus Enqueue(Action action)
+        {
+            lock (_gate)
+            {
+                if (_disposed != 0) return ShrinkDeferredPostStatus.Stopped;
+                var item = new ShrinkSchedulerWorkItem(action);
+                if (!_queue.TryEnqueue(item)) return ShrinkDeferredPostStatus.QueueFull;
+                return SchedulePump() ? ShrinkDeferredPostStatus.Accepted : ShrinkDeferredPostStatus.SchedulerRejected;
             }
         }
 
@@ -354,6 +392,7 @@ namespace ShrinkEventBus
                 _queue.DropPending();
                 throw;
             }
+
             if (accepted) return true;
             _pumpScheduled = 0;
             _queue.DropPending();
@@ -370,17 +409,16 @@ namespace ShrinkEventBus
                 batch = ArrayPool<ShrinkSchedulerWorkItem>.Shared.Rent(Math.Max(1, capacity));
                 while (count < capacity && _queue.TryDequeue(out var item)) batch[count++] = item;
             }
+
             try
             {
                 for (var i = 0; i < count; i++)
-                {
                     if (_discardPending) batch[i].Drop(nameof(ShrinkMainThreadScheduler));
                     else await ShrinkSchedulerWorkItemRunner.RunAsync(batch[i]);
-                }
             }
             finally
             {
-                ArrayPool<ShrinkSchedulerWorkItem>.Shared.Return(batch, clearArray: true);
+                ArrayPool<ShrinkSchedulerWorkItem>.Shared.Return(batch, true);
                 lock (_gate)
                 {
                     _pumpScheduled = 0;
@@ -392,10 +430,10 @@ namespace ShrinkEventBus
 
     internal sealed class ShrinkTaskPoolScheduler : IShrinkBusScheduler
     {
-        private readonly ShrinkSchedulerQueue _queue;
         private readonly int _maxConcurrency;
-        private int _workers;
+        private readonly ShrinkSchedulerQueue _queue;
         private int _disposed;
+        private int _workers;
 
         public ShrinkTaskPoolScheduler(string name, ShrinkBusOptions options)
         {
@@ -417,13 +455,16 @@ namespace ShrinkEventBus
             return true;
         }
 
-        public ShrinkDeferredPostStatus TryPostDeferred(Action action) => ShrinkDeferredPostStatus.Unsupported;
+        public ShrinkDeferredPostStatus TryPostDeferred(Action action)
+        {
+            return ShrinkDeferredPostStatus.Unsupported;
+        }
 
         public async UniTask PostAsync(Func<UniTask> action, CancellationToken cancellationToken)
         {
             if (Volatile.Read(ref _disposed) != 0)
                 throw new ObjectDisposedException(nameof(ShrinkTaskPoolScheduler));
-            var item = new ShrinkSchedulerWorkItem(action, awaitable: true);
+            var item = new ShrinkSchedulerWorkItem(action, true);
             await _queue.EnqueueAsync(item, cancellationToken);
             ScheduleWorkers();
             await item.Completion.AttachExternalCancellation(cancellationToken);
@@ -483,8 +524,8 @@ namespace ShrinkEventBus
         private readonly ManualResetEventSlim _stopped = new(false);
         private readonly Thread _thread;
         private int _disposed;
-        private int _threadId;
         private int _shutdownTimedOut;
+        private int _threadId;
         private int _waitHandlesDisposed;
 
         public ShrinkDedicatedThreadScheduler(string name, ShrinkBusOptions options)
@@ -518,7 +559,10 @@ namespace ShrinkEventBus
             return true;
         }
 
-        public ShrinkDeferredPostStatus TryPostDeferred(Action action) => ShrinkDeferredPostStatus.Unsupported;
+        public ShrinkDeferredPostStatus TryPostDeferred(Action action)
+        {
+            return ShrinkDeferredPostStatus.Unsupported;
+        }
 
         public async UniTask PostAsync(Func<UniTask> action, CancellationToken cancellationToken)
         {
@@ -530,7 +574,7 @@ namespace ShrinkEventBus
                 return;
             }
 
-            var item = new ShrinkSchedulerWorkItem(action, awaitable: true);
+            var item = new ShrinkSchedulerWorkItem(action, true);
             await _queue.EnqueueAsync(item, cancellationToken);
             _signal.Set();
             await item.Completion.AttachExternalCancellation(cancellationToken);
@@ -546,7 +590,7 @@ namespace ShrinkEventBus
                 ? Timeout.Infinite
                 : Math.Max(0, (int)Math.Min(int.MaxValue, timeout.TotalMilliseconds));
             var stopped = await Task.Run(() => _stopped.Wait(waitMs))
-                .AsUniTask(useCurrentSynchronizationContext: false);
+                .AsUniTask(false);
             if (!stopped)
             {
                 _queue.DropPending();
@@ -559,8 +603,10 @@ namespace ShrinkEventBus
                 catch (ObjectDisposedException)
                 {
                 }
+
                 return;
             }
+
             DisposeWaitHandles();
         }
 
@@ -585,6 +631,7 @@ namespace ShrinkEventBus
                         _signal.WaitOne(50);
                         continue;
                     }
+
                     ShrinkSchedulerWorkItemRunner.RunBlocking(item);
                 }
             }
@@ -611,7 +658,7 @@ namespace ShrinkEventBus
         public static void LogException(Exception exception)
         {
 #if UNITY_5_3_OR_NEWER
-            UnityEngine.Debug.LogException(exception);
+            Debug.LogException(exception);
 #else
             Trace.TraceError(exception.ToString());
 #endif
@@ -631,9 +678,9 @@ namespace ShrinkEventBus
                     queue.DropPending();
                     return;
                 }
-                await Task.Delay(1).AsUniTask(useCurrentSynchronizationContext: false);
+
+                await Task.Delay(1).AsUniTask(false);
             }
         }
     }
-
 }
